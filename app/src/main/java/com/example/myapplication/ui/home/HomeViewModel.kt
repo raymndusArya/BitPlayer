@@ -48,10 +48,28 @@ class HomeViewModel(
         repository.getPlaylists()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val libraryErrors: StateFlow<List<String>> =
+        repository.getLibraryState()
+            .map { it.errors }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val playerState = player.state
+
+    val currentSongId: StateFlow<Long?> = player.state
+        .map { it.currentSong?.id }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     fun setQuery(q: String) { _query.value = q }
     fun setSort(option: SortOption) { _sort.value = option }
+
+    fun play(index: Int) {
+        val list = songs.value
+        if (index in list.indices) {
+            player.play(list, index)
+        }
+    }
 
     fun play(songs: List<Song>, index: Int) = player.play(songs, index)
     fun togglePlayPause() = player.togglePlayPause()

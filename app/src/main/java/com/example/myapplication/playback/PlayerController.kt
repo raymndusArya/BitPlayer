@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.*
 
 data class PlayerState(
     val currentSong: Song? = null,
+    val queue: List<Song> = emptyList(),
     val isPlaying: Boolean = false,
     val position: Long = 0L,
     val duration: Long = 0L,
@@ -93,8 +94,22 @@ class PlayerController(private val context: Context) {
     private fun updateState() {
         val c = controller ?: return
         val currentId = c.currentMediaItem?.mediaId?.toLongOrNull()
+        val timeline = c.currentTimeline
+        val queueInPlaybackOrder = buildList {
+            var index = timeline.getFirstWindowIndex(c.shuffleModeEnabled)
+            while (index in 0 until c.mediaItemCount) {
+                val songId = c.getMediaItemAt(index).mediaId.toLongOrNull()
+                queue.firstOrNull { it.id == songId }?.let(::add)
+                index = timeline.getNextWindowIndex(
+                    index,
+                    Player.REPEAT_MODE_OFF,
+                    c.shuffleModeEnabled
+                )
+            }
+        }
         _state.value = PlayerState(
             currentSong = queue.find { it.id == currentId },
+            queue = queueInPlaybackOrder,
             isPlaying = c.isPlaying,
             position = c.currentPosition,
             duration = c.duration.coerceAtLeast(0L),

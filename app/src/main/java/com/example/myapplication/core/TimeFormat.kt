@@ -1,6 +1,10 @@
 package com.example.myapplication.core
 
 fun formatTime(ms: Long): String {
- val totalSeconds = ms / 1000
-    return "%02d:%02d".format(totalSeconds / 60, totalSeconds % 60)
+    val totalSeconds = ms / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    val m = if (minutes < 10) "0$minutes" else "$minutes"
+    val s = if (seconds < 10) "0$seconds" else "$seconds"
+    return "$m:$s"
 }

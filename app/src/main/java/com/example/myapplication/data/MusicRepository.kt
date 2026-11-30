@@ -5,21 +5,24 @@ import com.example.myapplication.model.Song
 import kotlinx.coroutines.flow.*
 
 class MusicRepository(
-    private val audioSource: LocalAudioSource,
+    private val folderRepository: FolderRepository,
     private val dao: MusicDao
 ) {
-    private val songsFlow: Flow<List<Song>> = flow { emit(audioSource.getSongs()) }
+    private val libraryState = folderRepository.libraryState
+    private val songsFlow: Flow<List<Song>> =
+        libraryState.map { it.songs }.distinctUntilChanged()
 
     fun getSongs(): Flow<List<Song>> = songsFlow
+    fun getLibraryState(): Flow<AudioLibraryState> = libraryState
 
     fun getFavorites(): Flow<List<Song>> =
-        combine(songsFlow, dao.favoriteIds()) { songs, ids ->
-            songs.filter { it.id in ids }
+        combine(libraryState, dao.favoriteIds()) { library, ids ->
+            library.songs.filter { it.id in ids }
         }
 
     fun getPlaylists(): Flow<List<Playlist>> =
-        combine(songsFlow, dao.playlists(), dao.playlistSongs()) { songs, lists, refs ->
-            val byId = songs.associateBy { it.id }
+        combine(libraryState, dao.playlists(), dao.playlistSongs()) { library, lists, refs ->
+            val byId = library.songs.associateBy { it.id }
             lists.map { p ->
                 Playlist(
                     id = p.id,
