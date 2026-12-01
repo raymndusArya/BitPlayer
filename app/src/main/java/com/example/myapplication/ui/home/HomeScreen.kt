@@ -3,7 +3,12 @@ package com.example.myapplication.ui.home
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,7 +54,7 @@ import com.example.myapplication.ui.components.MiniPlayer
 import com.example.myapplication.ui.components.SongRow
 
 private enum class HomeTab(val label: String, val icon: ImageVector) {
-    Songs("Lagu", Icons.Default.MusicNote),
+    Songs("", Icons.Default.MusicNote),
     Playlists("Playlist", Icons.AutoMirrored.Filled.QueueMusic)
 }
 
@@ -97,8 +102,9 @@ private fun HomeContent(viewModel: HomeViewModel, onOpenPlayer: () -> Unit) {
     val query by viewModel.query.collectAsState()
     val sort by viewModel.sort.collectAsState()
     val currentSongId by viewModel.currentSongId.collectAsState()
-    val libraryErrors by viewModel.libraryErrors.collectAsState()
+    val scanState by viewModel.scanState.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showTopMenu by remember { mutableStateOf(false) }
 
     val folderViewModel: FolderViewModel = viewModel(factory = FolderViewModel.Factory)
     val folderPickerLauncher = rememberLauncherForActivityResult(
@@ -122,6 +128,26 @@ private fun HomeContent(viewModel: HomeViewModel, onOpenPlayer: () -> Unit) {
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { showTopMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                        }
+                        DropdownMenu(
+                            expanded = showTopMenu,
+                            onDismissRequest = { showTopMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Change folder") },
+                                leadingIcon = { Icon(Icons.Default.FolderOpen, null) },
+                                onClick = {
+                                    showTopMenu = false
+                                    folderPickerLauncher.launch(null)
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -151,7 +177,7 @@ private fun HomeContent(viewModel: HomeViewModel, onOpenPlayer: () -> Unit) {
                     onQuery = viewModel::setQuery,
                     onSort = viewModel::setSort,
                     onPlay = remember(viewModel) { { index -> viewModel.play(index) } },
-                    libraryErrors = libraryErrors,
+                    scanState = scanState,
                     folderViewModel = folderViewModel,
                     onPickFolder = { folderPickerLauncher.launch(null) }
                 )
@@ -247,13 +273,12 @@ private fun SongsTab(
     onQuery: (String) -> Unit,
     onSort: (SortOption) -> Unit,
     onPlay: (Int) -> Unit,
-    libraryErrors: List<String>,
+    scanState: ScanState,
     folderViewModel: FolderViewModel,
     onPickFolder: () -> Unit
 ) {
     val savedUris by folderViewModel.savedUris.collectAsState()
     val scanned by folderViewModel.scannedFolders.collectAsState()
-    val operationError by folderViewModel.operationError.collectAsState()
     var activeFolder by remember { mutableStateOf<AudioFolder?>(null) }
 
     BackHandler(enabled = activeFolder != null) {
@@ -270,6 +295,14 @@ private fun SongsTab(
         )
     } else {
         Column(Modifier.fillMaxSize()) {
+            AnimatedVisibility(
+                visible = scanState is ScanState.Scanning || scanState is ScanState.Failed,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                ScanStatusIndicator(scanState)
+            }
+
             Row(
                 modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -305,14 +338,6 @@ private fun SongsTab(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
-                item(key = "folder-scan-header") {
-                    FolderScanHeader(
-                        savedCount = savedUris.size,
-                        operationError = operationError,
-                        onPickFolder = onPickFolder,
-                        onRescanAll = folderViewModel::rescanAll
-                    )
-                }
                 items(savedUris.toList(), key = { "folder:$it" }) { uriStr ->
                     val state = scanned[uriStr] ?: FolderScanState.Idle
                     val folder = (state as? FolderScanState.Done)?.folder
@@ -358,25 +383,33 @@ private fun SongsTab(
                             message = "Coba kata kunci lain."
                         )
                     }
-                } else {
+                } else if (scanState !is ScanState.Scanning) {
                     item(key = "empty-library") {
+                        val failure = scanState as? ScanState.Failed
                         EmptyState(
                             icon = Icons.Default.MusicNote,
-                            title = if (libraryErrors.isEmpty()) "Belum ada lagu"
-                            else "Ada folder yang tidak dapat dibaca",
+                            title = when {
+                                failure != null -> "Folder tidak dapat dibaca"
+                                scanState is ScanState.Done -> "Tidak ada lagu di folder ini"
+                                else -> "Belum ada lagu"
+                            },
                             modifier = Modifier.fillParentMaxSize(),
-                            message = if (libraryErrors.isEmpty()) {
-                                "Pilih folder audio di atas untuk mulai."
-                            } else null
+                            message = when {
+                                failure != null -> failure.message
+                                scanState is ScanState.Done ->
+                                    "Folder yang dipilih tidak berisi file audio."
+                                else -> "Pilih folder audio untuk mulai."
+                            }
                         ) {
-                            libraryErrors.forEach { error ->
-                                Text(
-                                    text = error,
-                                    modifier = Modifier.padding(top = 8.dp),
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    textAlign = TextAlign.Center
+                            Spacer(Modifier.height(16.dp))
+                            FilledTonalButton(onClick = onPickFolder) {
+                                Icon(
+                                    Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
                                 )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Choose folder")
                             }
                         }
                     }
@@ -521,72 +554,40 @@ private fun PlaylistsTab(playlists: List<Playlist>, onCreate: (String) -> Unit) 
 }
 
 @Composable
-private fun FolderScanHeader(
-    savedCount: Int,
-    operationError: String?,
-    onPickFolder: () -> Unit,
-    onRescanAll: () -> Unit
-) {
-    Column {
-        Row(
-            modifier = Modifier
+private fun ScanStatusIndicator(scanState: ScanState, modifier: Modifier = Modifier) {
+    when (scanState) {
+        is ScanState.Scanning -> Row(
+            modifier = modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Folder audio",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (savedCount == 0) {
-                        "Pilih folder untuk mulai memindai lagu"
-                    } else {
-                        "$savedCount folder dipilih"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (savedCount > 0) {
-                IconButton(onClick = onRescanAll) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Scan ulang semua")
-                }
-            }
-            FilledTonalButton(
-                onClick = onPickFolder,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (savedCount == 0) "Pilih" else "Tambah")
-            }
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "Scanning ${scanState.folderName}…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
-        operationError?.let { error ->
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.errorContainer
-            ) {
-                Text(
-                    text = error,
-                    modifier = Modifier.padding(12.dp),
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-        }
-
-        HorizontalDivider(
-            modifier = Modifier.padding(top = 4.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+        is ScanState.Failed -> Text(
+            text = scanState.message,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
         )
+
+        else -> Unit
     }
 }
 
@@ -641,7 +642,8 @@ private fun FolderDetails(
         ) {
             itemsIndexed(
                 items = folder.songs,
-                key = { _, song -> "folder-song:${song.id}" },
+
+                 key = { _, song -> "folder-song:${song.id}" },
                 contentType = { _, _ -> "song" }
             ) { index, song ->
                 val onClick = remember(index) { { onPlay(index) } }

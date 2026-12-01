@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.myapplication.MusicApp
+import com.example.myapplication.data.FolderScanState
 import com.example.myapplication.data.MusicRepository
 import com.example.myapplication.model.Playlist
 import com.example.myapplication.model.Song
@@ -15,6 +16,13 @@ import kotlinx.coroutines.launch
 
 enum class SortOption(val label: String) {
     TITLE("Judul"), ARTIST("Artis"), DURATION("Durasi"), NEWEST("Terbaru")
+}
+
+sealed interface ScanState {
+    data object Idle : ScanState
+    data class Scanning(val folderName: String) : ScanState
+    data object Done : ScanState
+    data class Failed(val message: String) : ScanState
 }
 
 class HomeViewModel(
@@ -54,6 +62,12 @@ class HomeViewModel(
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val scanState: StateFlow<ScanState> =
+        repository.getFolderScanStates()
+            .map { it.toScanState() }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ScanState.Idle)
+
     val playerState = player.state
 
     val currentSongId: StateFlow<Long?> = player.state
@@ -79,6 +93,22 @@ class HomeViewModel(
         if (name.isBlank()) return
         viewModelScope.launch { repository.createPlaylist(name.trim()) }
     }
+
+    private fun Map<String, FolderScanState>.toScanState(): ScanState {
+        entries.firstOrNull { it.value is FolderScanState.Scanning }?.let { (uri, _) ->
+            return ScanState.Scanning(folderNameOf(uri))
+        }
+        entries.firstOrNull { it.value is FolderScanState.Error }?.let { (_, state) ->
+            return ScanState.Failed((state as FolderScanState.Error).message)
+        }
+        return if (values.any { it is FolderScanState.Done }) ScanState.Done else ScanState.Idle
+    }
+
+    private fun folderNameOf(uriString: String): String =
+        android.net.Uri.decode(uriString)
+            .substringAfterLast(':')
+            .substringAfterLast('/')
+            .ifBlank { "folder" }
 
     companion object {
         val Factory = viewModelFactory {

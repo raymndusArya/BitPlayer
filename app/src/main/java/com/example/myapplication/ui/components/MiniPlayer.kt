@@ -69,7 +69,7 @@ fun MiniPlayer(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CoverImage(
-                            uri = song.albumArtUri,
+                            contentUri = song.contentUri,
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(RoundedCornerShape(10.dp))

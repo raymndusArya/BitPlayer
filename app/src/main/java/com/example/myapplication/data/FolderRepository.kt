@@ -13,6 +13,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.documentfile.provider.DocumentFile
 import com.example.myapplication.model.AudioFolder
 import com.example.myapplication.model.Song
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +52,8 @@ data class AudioLibraryState(
 class FolderRepository(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanMutex = Mutex()
+    private val cacheMutex = Mutex()
+    private val scanCacheFile = File(context.filesDir, CACHE_FILE_NAME)
     private val _scannedFolders = MutableStateFlow<Map<String, FolderScanState>>(emptyMap())
 
     val scannedFolders = _scannedFolders.asStateFlow()
@@ -79,6 +83,8 @@ class FolderRepository(private val context: Context) {
 
     init {
         scope.launch {
+            // Muat hasil scan terakhir dari disk supaya tidak memindai ulang saat app dibuka.
+            _scannedFolders.value = loadScanCache()
             savedFolderUris.collect { uris ->
                 _scannedFolders.value = _scannedFolders.value.filterKeys { it in uris }
                 uris.forEach { uriString ->
@@ -107,6 +113,8 @@ class FolderRepository(private val context: Context) {
             val existing = prefs[FOLDER_URIS_KEY] ?: emptySet()
             prefs[FOLDER_URIS_KEY] = existing - uriString
         }
+        _scannedFolders.value = _scannedFolders.value - uriString
+        persistScanCache(_scannedFolders.value)
         val persistedPermission = context.contentResolver.persistedUriPermissions
             .firstOrNull { it.uri == uri && it.isReadPermission }
         if (persistedPermission != null) {
@@ -135,6 +143,7 @@ class FolderRepository(private val context: Context) {
                 if (uriString in savedFolderUris.first()) {
                     _scannedFolders.value =
                         _scannedFolders.value + (uriString to FolderScanState.Done(folder))
+                    persistScanCache(_scannedFolders.value)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -224,5 +233,111 @@ class FolderRepository(private val context: Context) {
         } finally {
             retriever.release()
         }
+    }
+
+    /* ---------- Cache hasil scan ---------- */
+
+    private suspend fun loadScanCache(): Map<String, FolderScanState> = withContext(Dispatchers.IO) {
+        if (!scanCacheFile.exists()) return@withContext emptyMap()
+        try {
+            val root = JSONObject(scanCacheFile.readText())
+            if (root.optInt("version", 0) != CACHE_VERSION) return@withContext emptyMap()
+            val folders = root.optJSONArray("folders") ?: return@withContext emptyMap()
+            buildMap {
+                for (i in 0 until folders.length()) {
+                    val obj = folders.optJSONObject(i) ?: continue
+                    val uri = obj.optString("uri").takeIf { it.isNotEmpty() } ?: continue
+                    val songsArray = obj.optJSONArray("songs") ?: JSONArray()
+                    val songs = buildList {
+                        for (j in 0 until songsArray.length()) {
+                            val song = songsArray.optJSONObject(j) ?: continue
+                            songFromJson(song)?.let(::add)
+                        }
+                    }
+                    put(
+                        uri,
+                        FolderScanState.Done(
+                            AudioFolder(
+                                name = obj.optString("name", "Folder"),
+                                path = obj.optString("path", uri),
+                                songCount = songs.size,
+                                songs = songs
+                            )
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private suspend fun persistScanCache(states: Map<String, FolderScanState>) {
+        cacheMutex.withLock {
+            withContext(Dispatchers.IO) {
+                try {
+                    val folders = JSONArray()
+                    states.forEach { (uri, state) ->
+                        val folder = (state as? FolderScanState.Done)?.folder ?: return@forEach
+                        val songs = JSONArray()
+                        folder.songs.forEach { song ->
+                            songs.put(JSONObject().apply {
+                                put("id", song.id)
+                                put("title", song.title)
+                                put("artist", song.artist)
+                                put("duration", song.duration)
+                                put("contentUri", song.contentUri.toString())
+                                put("albumArtUri", song.albumArtUri?.toString() ?: "")
+                                put("dateAdded", song.dateAdded)
+                                put("folderName", song.folderName)
+                                put("folderPath", song.folderPath)
+                            })
+                        }
+                        folders.put(JSONObject().apply {
+                            put("uri", uri)
+                            put("name", folder.name)
+                            put("path", folder.path)
+                            put("songs", songs)
+                        })
+                    }
+                    val root = JSONObject().apply {
+                        put("version", CACHE_VERSION)
+                        put("folders", folders)
+                    }
+                    val tmp = File(scanCacheFile.parentFile, scanCacheFile.name + ".tmp")
+                    tmp.writeText(root.toString())
+                    if (scanCacheFile.exists()) scanCacheFile.delete()
+                    tmp.renameTo(scanCacheFile)
+                } catch (_: Exception) {
+                    // Cache bersifat opsional; kegagalan menulis tidak boleh mengganggu pemutaran.
+                }
+            }
+        }
+    }
+
+    private fun songFromJson(json: JSONObject): Song? {
+        val contentUri = json.optString("contentUri").takeIf { it.isNotEmpty() } ?: return null
+        val albumArtUri = json.optString("albumArtUri")
+            .takeIf { it.isNotEmpty() }
+            ?.let { Uri.parse(it) }
+            ?.takeIf { uri ->
+                uri.scheme != "file" || uri.path?.let { File(it).exists() } == true
+            }
+        return Song(
+            id = json.optLong("id"),
+            title = json.optString("title", "Tanpa judul"),
+            artist = json.optString("artist", "Artis tidak diketahui"),
+            duration = json.optLong("duration"),
+            contentUri = Uri.parse(contentUri),
+            albumArtUri = albumArtUri,
+            dateAdded = json.optLong("dateAdded"),
+            folderName = json.optString("folderName", "Lainnya"),
+            folderPath = json.optString("folderPath", "")
+        )
+    }
+
+    private companion object {
+        const val CACHE_VERSION = 1
+        const val CACHE_FILE_NAME = "folder_scan_cache.json"
     }
 }

@@ -14,6 +14,7 @@ class MusicRepository(
 
     fun getSongs(): Flow<List<Song>> = songsFlow
     fun getLibraryState(): Flow<AudioLibraryState> = libraryState
+    fun getFolderScanStates(): Flow<Map<String, FolderScanState>> = folderRepository.scannedFolders
 
     fun getFavorites(): Flow<List<Song>> =
         combine(libraryState, dao.favoriteIds()) { library, ids ->
